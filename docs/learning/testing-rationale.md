@@ -14,4 +14,16 @@ This guards against duplicate processing and retry bugs, especially when users d
 
 `tests/job-posting-data-isolation.test.ts` — `does not return a posting when an employer asks for another organization's job`
 
-This matters because ownership leaks are quiet and severe: the system can appear functional while returning someone else's data. The test targets `getEmployerJobPosting()` in `src/services/jobPostingService.ts`, which depends on the scoped repository method `findByIdForOrganization()` in `src/repositories/jobPostingRepository.ts`. A more complete production suite would include repository-level integration tests against a real database and route-level tests proving an authenticated employer still gets `404` or `403` when reaching across organization boundaries.
+This matters because ownership leaks are quiet and severe: the system can appear functional while returning someone else's data. The test targets `getEmployerJobPosting()` in `src/services/jobPostingService.ts`, which depends on the scoped repository method `findByIdForOrganization()` in `src/repositories/jobPostingRepository.ts`. A more complete production suite would include repository-level integration tests against a real database and route-level tests proving an authenticated employer still gets `404` or `403` when reaching across organization boundaries. Be aware that no route currently calls `getEmployerJobPosting()`, so this test protects a service method that is not yet reachable over HTTP.
+
+`tests/job-posting-service-runtime.test.mjs` — five `node:test` cases
+
+This file is a separate suite run with `node --experimental-vm-modules --test`; it is not collected by `npm test` because `vitest.config.ts:7` includes only `tests/**/*.test.ts`. It loads the real `src/services/jobPostingService.ts` through `tests/helpers/load-typescript.mjs` with stubbed repositories and records every adapter call, which lets it assert call order (`find`, `review`, `audit`), exact review payloads for both SUBMITTED and FLAGGED, refusal before any write for APPROVED/REJECTED/missing, and what happens when the review or audit write throws. It still runs no Prisma query and no route.
+
+## What no test covers
+
+- `src/services/moderationService.ts` and `src/services/savedSearchService.ts` have no tests. Both import repository singletons directly instead of accepting injected dependencies the way `createJobPostingService()` does (`src/services/jobPostingService.ts:38`), so they cannot be faked without module mocking.
+- `src/services/authService.ts` (email-only sign-in) and the session cookie round-trip are untested.
+- `buildJobPostingWhereClause()` in `src/lib/queries/jobPostingFilters.ts` is untested; it silently ignores the `reasons` filter that `savedSearchFiltersSchema` accepts (`src/lib/validation/savedSearchSchemas.ts:18`).
+- Concurrency: two reviewers on the same posting, or two moderators resolving the same flag, both pass a read-then-write check (`src/services/jobPostingService.ts:87-102`, `src/services/moderationService.ts:67-77`). No test can catch this without a real database.
+- Partial failure in `runScheduledDigests()` (`src/services/savedSearchService.ts:167-200`): one invalid stored filter aborts the remaining searches after earlier runs were written.
